@@ -256,6 +256,23 @@ button:disabled{opacity:.6;cursor:wait}
   display:flex;
 }
 
+.slots.una-foto-centrada{
+  justify-content:center;
+  padding:2pt 0;
+}
+
+.slots.una-foto-centrada .slot{
+  flex:0 0 74%;
+  width:74%;
+  border-left:0;
+  border-right:0;
+}
+
+.slots.una-foto-centrada .slot img{
+  object-fit:cover;
+  object-position:center;
+}
+
 .slot{
   position:relative;
   flex:1;
@@ -436,9 +453,15 @@ button:disabled{opacity:.6;cursor:wait}
 
   .hint,.slot input{display:none!important}
   .slot{border-right:0;background:white}
+  .slots.una-foto-centrada .slot{border-left:0;border-right:0}
 
   .slot img{
     object-fit:fill;
+    object-position:center;
+  }
+
+  .slots.una-foto-centrada .slot img{
+    object-fit:cover;
     object-position:center;
   }
 }
@@ -481,6 +504,15 @@ button:disabled{opacity:.6;cursor:wait}
   <label for="seleccionNumero">N.º mantenimiento:</label>
   <input id="seleccionNumero" type="number"
          min="1" step="1" placeholder="15">
+
+  <div id="ctrlFotosMD" style="display:none; align-items:center; gap:6px;">
+    <label for="selectFotosMD" style="color:#38bdf8; font-weight:bold;">Fotos MD:</label>
+    <select id="selectFotosMD" style="width:auto; background:#0f172a; color:#38bdf8; border:1px solid #38bdf8; font-weight:bold;">
+      <option value="1">1 foto (al medio)</option>
+      <option value="2">2 fotos</option>
+      <option value="3" selected>3 fotos</option>
+    </select>
+  </div>
 
   <button id="btnImprimir" class="imprimir" type="button">
     Imprimir / PDF
@@ -974,8 +1006,40 @@ function actualizarIneTransportista(nombreEmpresa) {
   $("imgIneTransportistaTrasera").src = datosIne.trasera;
 }
 
+// AJUSTAR CUADROS DE ANTES Y DESPUÉS SEGÚN CANTIDAD DE FOTOS EN MD
+function ajustarLayoutFotosMD(cantidadForzada = null) {
+  const esMD = $("seleccionTipo").value === "MD";
+  $("ctrlFotosMD").style.display = esMD ? "flex" : "none";
+
+  let cantidad = 3;
+  if (esMD) {
+    if (cantidadForzada !== null && cantidadForzada !== undefined) {
+      cantidad = Number(cantidadForzada) || 3;
+      $("selectFotosMD").value = String(cantidad);
+    } else {
+      cantidad = Number($("selectFotosMD").value) || 3;
+    }
+  } else {
+    $("selectFotosMD").value = "3";
+  }
+
+  ["grupoAntes", "grupoDespues"].forEach((grupoId, gIdx) => {
+    const prefijo = gIdx === 0 ? "antes" : "despues";
+    const contenedor = $(grupoId);
+    contenedor.classList.toggle("una-foto-centrada", cantidad === 1);
+
+    for (let i = 1; i <= 3; i++) {
+      const slotData = slots.get(`${prefijo}${i}`);
+      if (!slotData) continue;
+      slotData.img.parentElement.hidden = i > cantidad;
+    }
+  });
+}
+
+$("selectFotosMD").addEventListener("change", () => ajustarLayoutFotosMD());
+
 // APLICAR TIPO, NÚMERO, DESCRIPCIÓN Y CASILLAS
-function aplicarMantenimiento(tipo, numero, trabajosGuardados, sistemasGuardados) {
+function aplicarMantenimiento(tipo, numero, trabajosGuardados, sistemasGuardados, cantidadFotosMD = null) {
   const mantenimiento = MANTENIMIENTOS[tipo];
 
   $("seleccionTipo").value = mantenimiento ? tipo : "";
@@ -1015,6 +1079,8 @@ function aplicarMantenimiento(tipo, numero, trabajosGuardados, sistemasGuardados
 
   $("chkDiferencial").textContent =
     sistemas.diferencial === true ? "✓" : "\u00a0";
+
+  ajustarLayoutFotosMD(cantidadFotosMD);
 }
 
 // AJUSTES MANUALES
@@ -1292,11 +1358,20 @@ async function mostrarRegistroSeleccionado(registro) {
 
   $("txtFecha").textContent = formatearFecha(datos.fecha);
 
+  const fotosGuardadas = datos.fotos || {};
+  let cantMD = datos.cantidadFotosMD ?? null;
+  if ((datos.tipoMantenimiento === "MD") && cantMD === null) {
+    const tiene3 = Boolean(fotosGuardadas.antes3 || fotosGuardadas.despues3);
+    const tiene2 = Boolean(fotosGuardadas.antes2 || fotosGuardadas.despues2);
+    cantMD = tiene3 ? 3 : (tiene2 ? 2 : 1);
+  }
+
   aplicarMantenimiento(
     datos.tipoMantenimiento || "",
     datos.numeroMantenimiento ?? null,
     datos.trabajosMantenimiento,
-    datos.sistemasMantenimiento
+    datos.sistemasMantenimiento,
+    cantMD
   );
 
   if (
