@@ -53,6 +53,28 @@ h2{
 }
 .doble{grid-template-columns:repeat(2,minmax(0,1fr))}
 .simple{grid-template-columns:1fr}
+.una-centrada{
+  display:flex;
+  justify-content:center;
+}
+.una-centrada .foto{
+  width:52%;
+  max-width:210px;
+}
+.panel-md-fotos{
+  background:#0f172a;
+  border:1px solid #38bdf8;
+  border-radius:8px;
+  padding:10px 12px;
+  margin:12px 0;
+}
+.panel-md-fotos label{
+  color:#7dd3fc;
+  margin-bottom:4px;
+}
+.panel-md-fotos select{
+  margin:4px 0 0;
+}
 .foto{
   position:relative;height:110px;overflow:hidden;
   border:2px dashed #64748b;border-radius:8px;
@@ -155,6 +177,16 @@ progress{width:100%;margin-top:16px;accent-color:#22c55e; height: 10px; border-r
 
     <div id="resumenManto" class="resumen" aria-live="polite">
       Selecciona el tipo para consultar sus trabajos y casillas.
+    </div>
+
+    <div id="panelConfigMD" class="panel-md-fotos" hidden>
+      <label for="cantidadFotosMD">Cantidad de fotos en Antes y Después (Opción MD):
+        <select id="cantidadFotosMD">
+          <option value="1">1 foto en Antes y 1 en Después (centrada al medio)</option>
+          <option value="2">2 fotos en Antes y 2 en Después</option>
+          <option value="3" selected>3 fotos en Antes y 3 en Después (completo)</option>
+        </select>
+      </label>
     </div>
     
     <div class="tip-paste">
@@ -418,10 +450,46 @@ function mensaje(texto, error = false) {
   $("estado").style.color = error ? "#fca5a5" : "#cbd5e1";
 }
 
+function actualizarVisibilidadSlotsMD() {
+  const esMD = $("tipoMantenimiento").value === "MD";
+  $("panelConfigMD").hidden = !esMD;
+
+  const cantidad = esMD ? Number($("cantidadFotosMD").value) : 3;
+
+  ["antes", "despues"].forEach(grupo => {
+    const contenedor = $(grupo);
+    contenedor.classList.remove("una-centrada", "doble");
+    if (cantidad === 1) contenedor.classList.add("una-centrada");
+    else if (cantidad === 2) contenedor.classList.add("doble");
+
+    for (let i = 1; i <= 3; i++) {
+      const clave = `${grupo}${i}`;
+      const input = $("foto-" + clave);
+      if (!input) continue;
+      const tarjeta = input.parentElement;
+      const activo = i <= cantidad;
+      tarjeta.hidden = !activo;
+
+      if (!activo && input.value) {
+        input.value = "";
+        const img = tarjeta.querySelector("img");
+        const span = tarjeta.querySelector("span");
+        if (img) { img.hidden = true; img.removeAttribute("src"); }
+        if (span) span.hidden = false;
+        tarjeta.classList.remove("has-photo");
+        tarjeta.style.borderColor = "#64748b";
+      }
+    }
+  });
+}
+
+$("cantidadFotosMD").addEventListener("change", actualizarVisibilidadSlotsMD);
+
 // VISTA PREVIA DEL MANTENIMIENTO
 $("tipoMantenimiento").addEventListener("change", () => {
   const tipo = $("tipoMantenimiento").value;
   const mantenimiento = MANTENIMIENTOS[tipo];
+  actualizarVisibilidadSlotsMD();
 
   if (!mantenimiento) {
     $("resumenManto").textContent =
@@ -480,8 +548,8 @@ window.addEventListener('paste', e => {
   if (!blob) return;
 
   let target = slotHovered;
-  if (!target || target.classList.contains("has-photo")) {
-    target = document.querySelector('.foto:not(.has-photo)');
+  if (!target || target.hidden || target.classList.contains("has-photo")) {
+    target = [...document.querySelectorAll('.foto:not(.has-photo)')].find(el => !el.hidden);
   }
   
   if (target) {
@@ -745,8 +813,12 @@ $("formulario").addEventListener("submit", async evento => {
     return;
   }
 
+  const cantidadFotosMD = tipoMantenimiento === "MD" ? Number($("cantidadFotosMD").value) : 3;
+
   const seleccionadas = posiciones.flatMap(([, clave, titulo]) => {
-    const archivo = $("foto-" + clave).files[0];
+    const input = $("foto-" + clave);
+    if (input.parentElement.hidden) return [];
+    const archivo = input.files[0];
     return archivo ? [{ clave, titulo, archivo }] : [];
   });
 
@@ -810,6 +882,7 @@ $("formulario").addEventListener("submit", async evento => {
         fecha,
         tipoMantenimiento,
         numeroMantenimiento,
+        cantidadFotosMD,
         trabajosMantenimiento: [...mantenimiento.trabajos],
         sistemasMantenimiento: { ...mantenimiento.sistemas },
         timestamp: Date.now(),
