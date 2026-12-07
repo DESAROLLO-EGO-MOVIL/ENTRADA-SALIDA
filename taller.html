@@ -160,6 +160,8 @@ progress{width:100%;margin-top:16px;accent-color:#22c55e; height: 10px; border-r
           <option value="M3-MFT">M3-MFT</option>
           <option value="M3-M5">M3-M5</option>
           <option value="MD">MD</option>
+          <option value="MFT">MFT</option>
+          <option value="MT">MT</option>
           <option value="M4">M4</option>
           <option value="M4-MFT">M4-MFT</option>
           <option value="M5">M5</option>
@@ -180,7 +182,7 @@ progress{width:100%;margin-top:16px;accent-color:#22c55e; height: 10px; border-r
     </div>
 
     <div id="panelConfigMD" class="panel-md-fotos" hidden>
-      <label for="cantidadFotosMD">Cantidad de fotos en Antes y Después (Opción MD):
+      <label for="cantidadFotosMD">Cantidad de fotos en Antes y Después (M1 / MD / MT / MFT):
         <select id="cantidadFotosMD">
           <option value="1">1 foto en Antes y 1 en Después (centrada al medio)</option>
           <option value="2">2 fotos en Antes y 2 en Después</option>
@@ -363,6 +365,17 @@ const MANTENIMIENTOS = {
     ENGRASADO
   ], false, true, false),
 
+  MFT: ficha([
+    FILTROS_TRANSMISION,
+    ENGRASADO
+  ], true, false, false),
+
+  MT: ficha([
+    "CAMBIO DE 19 LITROS DE ACEITE DE TRANSMISION",
+    FILTROS_TRANSMISION,
+    ENGRASADO
+  ], true, false, false),
+
   M4: ficha([
     ...BASE,
     REVISION_BALATAS,
@@ -450,11 +463,13 @@ function mensaje(texto, error = false) {
   $("estado").style.color = error ? "#fca5a5" : "#cbd5e1";
 }
 
-function actualizarVisibilidadSlotsMD() {
-  const esMD = $("tipoMantenimiento").value === "MD";
-  $("panelConfigMD").hidden = !esMD;
+const TIPOS_FOTOS_CONFIG = new Set(["M1", "MD", "MT", "MFT"]);
 
-  const cantidad = esMD ? Number($("cantidadFotosMD").value) : 3;
+function actualizarVisibilidadSlotsMD() {
+  const admiteConfigFotos = TIPOS_FOTOS_CONFIG.has($("tipoMantenimiento").value);
+  $("panelConfigMD").hidden = !admiteConfigFotos;
+
+  const cantidad = admiteConfigFotos ? Number($("cantidadFotosMD").value) : 3;
 
   ["antes", "despues"].forEach(grupo => {
     const contenedor = $(grupo);
@@ -813,7 +828,7 @@ $("formulario").addEventListener("submit", async evento => {
     return;
   }
 
-  const cantidadFotosMD = tipoMantenimiento === "MD" ? Number($("cantidadFotosMD").value) : 3;
+  const cantidadFotosMD = TIPOS_FOTOS_CONFIG.has(tipoMantenimiento) ? Number($("cantidadFotosMD").value) : 3;
 
   const seleccionadas = posiciones.flatMap(([, clave, titulo]) => {
     const input = $("foto-" + clave);
