@@ -5,7 +5,164 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Evidencia de mantenimiento preventivo</title>
 
-<script src="catalogo.js"></script>
+<script src="catalogo.js">
+// COMPRIMIR IMAGEN REEMPLAZADA
+function comprimirImagen(archivo) {
+  return new Promise((resolve, reject) => {
+    const imagen = new Image();
+    const url = URL.createObjectURL(archivo);
+    imagen.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("No se pudo abrir la fotografía. Intenta usar JPG o PNG."));
+    };
+    imagen.onload = () => {
+      URL.revokeObjectURL(url);
+      try {
+        const ancho = imagen.naturalWidth;
+        const alto = imagen.naturalHeight;
+        const escala = Math.min(1, 1280 / Math.max(ancho, alto));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(ancho * escala));
+        canvas.height = Math.max(1, Math.round(alto * escala));
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(imagen, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(blob => {
+          if (blob && blob.size > 0) resolve(blob);
+          else reject(new Error("No se pudo comprimir la fotografía."));
+        }, "image/jpeg", 0.75);
+      } catch (e) { reject(e); }
+    };
+    imagen.src = url;
+  });
+}
+
+// SUBIR A CLOUDINARY
+async function uploadCloudinary(blob) {
+  const form = new FormData();
+  form.append("file", blob, "evidencia.jpg");
+  form.append("upload_preset", UPLOAD_PRESET);
+  const respuesta = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/image/upload`, {
+    method: "POST",
+    body: form
+  });
+  const datos = await respuesta.json();
+  if (!respuesta.ok || !datos.secure_url) {
+    throw new Error(datos.error?.message || `Cloudinary rechazó la fotografía (${respuesta.status}).`);
+  }
+  return datos.secure_url;
+}
+
+// GUARDAR CAMBIOS EN FIRESTORE (SOBRESCRIBE EL MISMO REGISTRO SIN DUPLICAR)
+async function guardarCambiosEnFirestore() {
+  if (!db) return mensaje("Firebase no está conectado.", true);
+  if (!docIdActual || !registroActual) {
+    return mensaje("Primero carga una evidencia de la unidad para poder actualizarla.", true);
+  }
+  if (cargando || preparandoImpresion) return;
+
+  const btnGuardar = $("btnGuardarCambios");
+  cargando = true;
+  btnGuardar.disabled = true;
+  actualizarBotonImprimir();
+
+  try {
+    const datosBase = registroActual.datos || {};
+    const fotosActualizadas = { ...(datosBase.fotos || {}) };
+
+    // 1. Subir solo las fotos que fueron reemplazadas localmente
+    const reemplazadas = [];
+    for (const [clave, slot] of slots.entries()) {
+      if (slot.archivoLocal) {
+        reemplazadas.push({ clave, slot });
+      }
+    }
+
+    for (let i = 0; i < reemplazadas.length; i++) {
+      const { clave, slot } = reemplazadas[i];
+      mensaje(`Subiendo foto corregida ${i + 1}/${reemplazadas.length}: ${slot.titulo}...`);
+      const blob = await comprimirImagen(slot.archivoLocal);
+      const nuevaUrl = await uploadCloudinary(blob);
+      fotosActualizadas[clave] = nuevaUrl;
+      slot.archivoLocal = null;
+    }
+
+    // 2. Leer datos actualizados de la pantalla
+    const kmTexto = $("txtKm").textContent.replace(/[^0-9]/g, "");
+    const kmVal = kmTexto ? Number(kmTexto) : (datosBase.km ?? 0);
+
+    const fechaTexto = $("txtFecha").textContent.trim();
+    let fechaVal = datosBase.fecha || "";
+    const mFecha = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(fechaTexto);
+    if (mFecha) {
+      fechaVal = `${mFecha[3]}-${mFecha[2]}-${mFecha[1]}`;
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(fechaTexto)) {
+      fechaVal = fechaTexto;
+    }
+
+    const tipoVal = $("seleccionTipo").value || datosBase.tipoMantenimiento || "";
+    const numTexto = $("seleccionNumero").value.trim() || $("txtNumPreventivo").textContent.trim();
+    const numVal = /^\d+$/.test(numTexto) ? Number(numTexto) : (datosBase.numeroMantenimiento ?? null);
+
+    const cantFotosVal = TIPOS_FOTOS_CONFIG.has(tipoVal)
+      ? (Number($("selectFotosMD").value) || 3)
+      : (datosBase.cantidadFotosMD ?? 3);
+
+    const trabajosVal = $("txtListaTrabajos").innerText
+      .split("\n")
+      .map(t => t.trim())
+      .filter(Boolean);
+
+    const sistemasVal = {
+      motor: $("chkMotor").textContent.trim() === "✓",
+      transmision: $("chkTransmision").textContent.trim() === "✓",
+      diferencial: $("chkDiferencial").textContent.trim() === "✓"
+    };
+
+    const payload = {
+      km: kmVal,
+      fecha: fechaVal,
+      tipoMantenimiento: tipoVal,
+      numeroMantenimiento: numVal,
+      cantidadFotosMD: cantFotosVal,
+      trabajosMantenimiento: trabajosVal,
+      sistemasMantenimiento: sistemasVal,
+      fotos: fotosActualizadas,
+      actualizadoEn: Date.now()
+    };
+
+    mensaje("Guardando correcciones en Firestore...");
+    await db.collection("evidencias_mantenimiento").doc(docIdActual).set(payload, { merge: true });
+
+    // Actualizar memoria local del registro actual
+    registroActual.datos = { ...datosBase, ...payload };
+
+    // Actualizar el texto de la opción seleccionada en el dropdown de historial
+    const selectHist = $("historialEvidencias");
+    const opt = selectHist.options[selectHist.selectedIndex];
+    if (opt) {
+      const f = formatearFecha(fechaVal);
+      const t = tipoVal || "S/T";
+      const n = numVal ? `#${numVal}` : "";
+      const k = kmVal ? ` · ${Number(kmVal).toLocaleString("es-MX")} km` : "";
+      opt.textContent = `${f} — ${t} ${n}${k}`;
+    }
+
+    mensaje(`✅ Cambios guardados en Firestore (${docIdActual}). Fotos reemplazadas: ${reemplazadas.length}.`);
+  } catch (err) {
+    console.error("Error al guardar cambios:", err);
+    mensaje("❌ No se pudieron guardar los cambios: " + err.message, true);
+  } finally {
+    cargando = false;
+    btnGuardar.disabled = false;
+    actualizarBotonImprimir();
+  }
+}
+
+$("btnGuardarCambios").addEventListener("click", guardarCambiosEnFirestore);
+
+</script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 
@@ -519,6 +676,10 @@ button:disabled{opacity:.6;cursor:wait}
     </select>
   </div>
 
+  <button id="btnGuardarCambios" type="button" style="background:#f59e0b; display:none;">
+    💾 Guardar cambios
+  </button>
+
   <button id="btnImprimir" class="imprimir" type="button">
     Imprimir / PDF
   </button>
@@ -742,7 +903,13 @@ let db = null;
 let cargando = false;
 let preparandoImpresion = false;
 let registrosUnidadActual = [];
+let registroActual = null;
+let docIdActual = null;
 let avisoCatalogoActual = "";
+
+// CLOUDINARY (misma cuenta que taller.html)
+const CLOUD_NAME = "zw5m1cx1";
+const UPLOAD_PRESET = "EGO-FOTOS";
 
 // ===== CATÁLOGO DE INES POR EMPRESA / TRANSPORTISTA =====
 const CATALOGO_INES_TRANSPORTISTAS = {
@@ -1195,7 +1362,8 @@ for (const [grupo, clave, titulo] of posiciones) {
     titulo,
     cargando: false,
     version: 0,
-    urlLocal: null
+    urlLocal: null,
+    archivoLocal: null
   };
 
   slots.set(clave, datosSlot);
@@ -1216,6 +1384,7 @@ for (const [grupo, clave, titulo] of posiciones) {
         }
 
         datosSlot.urlLocal = url;
+        datosSlot.archivoLocal = archivo;
       } else {
         URL.revokeObjectURL(url);
       }
@@ -1315,6 +1484,7 @@ function limpiarEvidenciaActual() {
       URL.revokeObjectURL(slot.urlLocal);
       slot.urlLocal = null;
     }
+    slot.archivoLocal = null;
   }
 }
 
@@ -1384,6 +1554,10 @@ function formatearFecha(valor) {
 // RENDERIZAR UNA EVIDENCIA ESPECÍFICA DEL HISTORIAL
 async function mostrarRegistroSeleccionado(registro) {
   if (!registro) return;
+
+  registroActual = registro;
+  docIdActual = registro.id;
+  $("btnGuardarCambios").style.display = "inline-block";
 
   limpiarEvidenciaActual();
 
@@ -1510,6 +1684,9 @@ async function cargarUnidad(docPreferido = null) {
 
   cargando = true;
   registrosUnidadActual = [];
+  registroActual = null;
+  docIdActual = null;
+  $("btnGuardarCambios").style.display = "none";
   $("contenedorHistorial").style.display = "none";
   $("historialEvidencias").replaceChildren();
 
