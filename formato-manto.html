@@ -5,164 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Evidencia de mantenimiento preventivo</title>
 
-<script src="catalogo.js">
-// COMPRIMIR IMAGEN REEMPLAZADA
-function comprimirImagen(archivo) {
-  return new Promise((resolve, reject) => {
-    const imagen = new Image();
-    const url = URL.createObjectURL(archivo);
-    imagen.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("No se pudo abrir la fotografía. Intenta usar JPG o PNG."));
-    };
-    imagen.onload = () => {
-      URL.revokeObjectURL(url);
-      try {
-        const ancho = imagen.naturalWidth;
-        const alto = imagen.naturalHeight;
-        const escala = Math.min(1, 1280 / Math.max(ancho, alto));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(ancho * escala));
-        canvas.height = Math.max(1, Math.round(alto * escala));
-        const ctx = canvas.getContext("2d");
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(imagen, 0, 0, canvas.width, canvas.height);
-        canvas.toBlob(blob => {
-          if (blob && blob.size > 0) resolve(blob);
-          else reject(new Error("No se pudo comprimir la fotografía."));
-        }, "image/jpeg", 0.75);
-      } catch (e) { reject(e); }
-    };
-    imagen.src = url;
-  });
-}
-
-// SUBIR A CLOUDINARY
-async function uploadCloudinary(blob) {
-  const form = new FormData();
-  form.append("file", blob, "evidencia.jpg");
-  form.append("upload_preset", UPLOAD_PRESET);
-  const respuesta = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/image/upload`, {
-    method: "POST",
-    body: form
-  });
-  const datos = await respuesta.json();
-  if (!respuesta.ok || !datos.secure_url) {
-    throw new Error(datos.error?.message || `Cloudinary rechazó la fotografía (${respuesta.status}).`);
-  }
-  return datos.secure_url;
-}
-
-// GUARDAR CAMBIOS EN FIRESTORE (SOBRESCRIBE EL MISMO REGISTRO SIN DUPLICAR)
-async function guardarCambiosEnFirestore() {
-  if (!db) return mensaje("Firebase no está conectado.", true);
-  if (!docIdActual || !registroActual) {
-    return mensaje("Primero carga una evidencia de la unidad para poder actualizarla.", true);
-  }
-  if (cargando || preparandoImpresion) return;
-
-  const btnGuardar = $("btnGuardarCambios");
-  cargando = true;
-  btnGuardar.disabled = true;
-  actualizarBotonImprimir();
-
-  try {
-    const datosBase = registroActual.datos || {};
-    const fotosActualizadas = { ...(datosBase.fotos || {}) };
-
-    // 1. Subir solo las fotos que fueron reemplazadas localmente
-    const reemplazadas = [];
-    for (const [clave, slot] of slots.entries()) {
-      if (slot.archivoLocal) {
-        reemplazadas.push({ clave, slot });
-      }
-    }
-
-    for (let i = 0; i < reemplazadas.length; i++) {
-      const { clave, slot } = reemplazadas[i];
-      mensaje(`Subiendo foto corregida ${i + 1}/${reemplazadas.length}: ${slot.titulo}...`);
-      const blob = await comprimirImagen(slot.archivoLocal);
-      const nuevaUrl = await uploadCloudinary(blob);
-      fotosActualizadas[clave] = nuevaUrl;
-      slot.archivoLocal = null;
-    }
-
-    // 2. Leer datos actualizados de la pantalla
-    const kmTexto = $("txtKm").textContent.replace(/[^0-9]/g, "");
-    const kmVal = kmTexto ? Number(kmTexto) : (datosBase.km ?? 0);
-
-    const fechaTexto = $("txtFecha").textContent.trim();
-    let fechaVal = datosBase.fecha || "";
-    const mFecha = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(fechaTexto);
-    if (mFecha) {
-      fechaVal = `${mFecha[3]}-${mFecha[2]}-${mFecha[1]}`;
-    } else if (/^\d{4}-\d{2}-\d{2}$/.test(fechaTexto)) {
-      fechaVal = fechaTexto;
-    }
-
-    const tipoVal = $("seleccionTipo").value || datosBase.tipoMantenimiento || "";
-    const numTexto = $("seleccionNumero").value.trim() || $("txtNumPreventivo").textContent.trim();
-    const numVal = /^\d+$/.test(numTexto) ? Number(numTexto) : (datosBase.numeroMantenimiento ?? null);
-
-    const cantFotosVal = TIPOS_FOTOS_CONFIG.has(tipoVal)
-      ? (Number($("selectFotosMD").value) || 3)
-      : (datosBase.cantidadFotosMD ?? 3);
-
-    const trabajosVal = $("txtListaTrabajos").innerText
-      .split("\n")
-      .map(t => t.trim())
-      .filter(Boolean);
-
-    const sistemasVal = {
-      motor: $("chkMotor").textContent.trim() === "✓",
-      transmision: $("chkTransmision").textContent.trim() === "✓",
-      diferencial: $("chkDiferencial").textContent.trim() === "✓"
-    };
-
-    const payload = {
-      km: kmVal,
-      fecha: fechaVal,
-      tipoMantenimiento: tipoVal,
-      numeroMantenimiento: numVal,
-      cantidadFotosMD: cantFotosVal,
-      trabajosMantenimiento: trabajosVal,
-      sistemasMantenimiento: sistemasVal,
-      fotos: fotosActualizadas,
-      actualizadoEn: Date.now()
-    };
-
-    mensaje("Guardando correcciones en Firestore...");
-    await db.collection("evidencias_mantenimiento").doc(docIdActual).set(payload, { merge: true });
-
-    // Actualizar memoria local del registro actual
-    registroActual.datos = { ...datosBase, ...payload };
-
-    // Actualizar el texto de la opción seleccionada en el dropdown de historial
-    const selectHist = $("historialEvidencias");
-    const opt = selectHist.options[selectHist.selectedIndex];
-    if (opt) {
-      const f = formatearFecha(fechaVal);
-      const t = tipoVal || "S/T";
-      const n = numVal ? `#${numVal}` : "";
-      const k = kmVal ? ` · ${Number(kmVal).toLocaleString("es-MX")} km` : "";
-      opt.textContent = `${f} — ${t} ${n}${k}`;
-    }
-
-    mensaje(`✅ Cambios guardados en Firestore (${docIdActual}). Fotos reemplazadas: ${reemplazadas.length}.`);
-  } catch (err) {
-    console.error("Error al guardar cambios:", err);
-    mensaje("❌ No se pudieron guardar los cambios: " + err.message, true);
-  } finally {
-    cargando = false;
-    btnGuardar.disabled = false;
-    actualizarBotonImprimir();
-  }
-}
-
-$("btnGuardarCambios").addEventListener("click", guardarCambiosEnFirestore);
-
-</script>
+<script src="catalogo.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 
@@ -622,6 +465,127 @@ button:disabled{opacity:.6;cursor:wait}
     object-position:center;
   }
 }
+
+/* ===== MODAL Y VISTA DE RESPALDO EN LOTE ===== */
+.modal-backdrop{
+  position:fixed;
+  inset:0;
+  background:rgba(15,23,42,0.75);
+  display:none;
+  align-items:center;
+  justify-content:center;
+  z-index:9999;
+  padding:16px;
+}
+.modal-backdrop.abierto{display:flex}
+.modal-respaldo{
+  width:100%;
+  max-width:460px;
+  background:#1e293b;
+  color:#f8fafc;
+  border:1px solid #38bdf8;
+  border-radius:10px;
+  padding:18px;
+  box-shadow:0 12px 32px rgba(0,0,0,0.5);
+}
+.modal-respaldo h3{
+  margin:0 0 10px;
+  font-size:16px;
+  color:#38bdf8;
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+}
+.modal-respaldo .cerrar-modal{
+  background:transparent;
+  color:#cbd5e1;
+  font-size:18px;
+  padding:2px 8px;
+}
+.rango-btns{
+  display:grid;
+  grid-template-columns:repeat(3,1fr);
+  gap:6px;
+  margin-bottom:10px;
+}
+.rango-btns button{
+  background:#0f172a;
+  border:1px solid #475569;
+  color:#e2e8f0;
+  font-size:12px;
+  padding:7px 8px;
+}
+.rango-btns button.activo{
+  background:#0284c7;
+  border-color:#38bdf8;
+  color:#fff;
+}
+.rango-fechas{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:8px;
+  margin-bottom:10px;
+}
+.rango-fechas label{
+  font-size:11px;
+  color:#cbd5e1;
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+}
+.rango-fechas input{
+  width:100%;
+  padding:7px 8px;
+  border-radius:4px;
+  border:1px solid #475569;
+  background:#0f172a;
+  color:#fff;
+}
+.respaldo-check{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  font-size:12px;
+  color:#e2e8f0;
+  margin:8px 0 14px;
+}
+.respaldo-acciones{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:8px;
+}
+.respaldo-acciones .btn-pdf-lote{
+  grid-column:span 2;
+  background:#16a34a;
+  padding:11px;
+}
+.respaldo-acciones .btn-csv{background:#0284c7}
+.respaldo-acciones .btn-json{background:#6366f1}
+#bannerLote{
+  max-width:816px;
+  margin:0 auto 12px;
+  padding:10px 14px;
+  background:#0f172a;
+  border:1px solid #22c55e;
+  color:#e2e8f0;
+  border-radius:6px;
+  display:none;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+}
+#batchWrap{
+  max-width:816px;
+  margin:auto;
+  display:none;
+}
+@media print{
+  .modal-backdrop, #bannerLote{display:none!important}
+  #batchWrap{max-width:none;overflow:visible;margin:0}
+  #batchWrap .mp:last-child{page-break-after:auto}
+}
+
 </style>
 </head>
 
@@ -680,6 +644,10 @@ button:disabled{opacity:.6;cursor:wait}
     💾 Guardar cambios
   </button>
 
+  <button id="btnAbrirRespaldo" type="button" style="background:#6366f1;">
+    📦 Respaldo
+  </button>
+
   <button id="btnImprimir" class="imprimir" type="button">
     Imprimir / PDF
   </button>
@@ -693,7 +661,55 @@ button:disabled{opacity:.6;cursor:wait}
   Ingresa una unidad para consultar sus evidencias.
 </p>
 
-<div class="mp-wrap">
+
+<div id="bannerLote">
+  <span id="textoBannerLote">Vista de respaldo en lote activa.</span>
+  <div style="display:flex; gap:8px;">
+    <button id="btnImprimirLote" type="button" style="background:#16a34a;">🖨️ Guardar todo en PDF</button>
+    <button id="btnVolverIndividual" type="button" style="background:#475569;">← Volver a vista individual</button>
+  </div>
+</div>
+
+<div id="batchWrap"></div>
+
+<div id="modalRespaldo" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tituloModalRespaldo">
+  <div class="modal-respaldo">
+    <h3>
+      <span id="tituloModalRespaldo">📦 Respaldo de Evidencias</span>
+      <button id="btnCerrarRespaldo" class="cerrar-modal" type="button" aria-label="Cerrar">×</button>
+    </h3>
+
+    <div class="rango-btns">
+      <button type="button" data-rango="hoy">Hoy</button>
+      <button type="button" data-rango="semana">Esta semana</button>
+      <button type="button" data-rango="mes" class="activo">Este mes</button>
+    </div>
+
+    <div class="rango-fechas">
+      <label>Desde:
+        <input id="respFechaInicio" type="date">
+      </label>
+      <label>Hasta:
+        <input id="respFechaFin" type="date">
+      </label>
+    </div>
+
+    <label class="respaldo-check">
+      <input id="respIncluirInes" type="checkbox" checked>
+      Incluir página anexa de INEs en el PDF en lote
+    </label>
+
+    <div class="respaldo-acciones">
+      <button id="btnExportCSV" class="btn-csv" type="button">📊 Exportar CSV (Excel)</button>
+      <button id="btnExportJSON" class="btn-json" type="button">🗂️ Exportar JSON</button>
+      <button id="btnGenerarPdfLote" class="btn-pdf-lote" type="button">📄 Generar PDF en lote</button>
+    </div>
+
+    <p id="estadoRespaldo" style="font-size:12px; color:#cbd5e1; margin:10px 0 0; line-height:1.4;"></p>
+  </div>
+</div>
+
+<div class="mp-wrap" id="singleWrap">
 <!-- ================= PÁGINA 1: FORMATO DE MANTENIMIENTO ================= -->
 <article class="mp">
 
@@ -1884,6 +1900,506 @@ if (unidadInicial) {
   $("buscarUnidad").value = unidadInicial;
   cargarUnidad(docInicial);
 }
+
+// ================= GUARDAR CAMBIOS EN FIRESTORE =================
+function comprimirImagen(archivo) {
+  return new Promise((resolve, reject) => {
+    const imagen = new Image();
+    const url = URL.createObjectURL(archivo);
+    imagen.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("No se pudo abrir la fotografía. Intenta usar JPG o PNG."));
+    };
+    imagen.onload = () => {
+      URL.revokeObjectURL(url);
+      try {
+        const ancho = imagen.naturalWidth;
+        const alto = imagen.naturalHeight;
+        const escala = Math.min(1, 1280 / Math.max(ancho, alto));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(ancho * escala));
+        canvas.height = Math.max(1, Math.round(alto * escala));
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(imagen, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(blob => {
+          if (blob && blob.size > 0) resolve(blob);
+          else reject(new Error("No se pudo comprimir la fotografía."));
+        }, "image/jpeg", 0.75);
+      } catch (e) { reject(e); }
+    };
+    imagen.src = url;
+  });
+}
+
+async function uploadCloudinary(blob) {
+  const form = new FormData();
+  form.append("file", blob, "evidencia.jpg");
+  form.append("upload_preset", UPLOAD_PRESET);
+  const respuesta = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/image/upload`, {
+    method: "POST",
+    body: form
+  });
+  const datos = await respuesta.json();
+  if (!respuesta.ok || !datos.secure_url) {
+    throw new Error(datos.error?.message || `Cloudinary rechazó la fotografía (${respuesta.status}).`);
+  }
+  return datos.secure_url;
+}
+
+async function guardarCambiosEnFirestore() {
+  if (!db) return mensaje("Firebase no está conectado.", true);
+  if (!docIdActual || !registroActual) {
+    return mensaje("Primero carga una evidencia de la unidad para poder actualizarla.", true);
+  }
+  if (cargando || preparandoImpresion) return;
+
+  const btnGuardar = $("btnGuardarCambios");
+  cargando = true;
+  btnGuardar.disabled = true;
+  actualizarBotonImprimir();
+
+  try {
+    const datosBase = registroActual.datos || {};
+    const fotosActualizadas = { ...(datosBase.fotos || {}) };
+
+    const reemplazadas = [];
+    for (const [clave, slot] of slots.entries()) {
+      if (slot.archivoLocal) reemplazadas.push({ clave, slot });
+    }
+
+    for (let i = 0; i < reemplazadas.length; i++) {
+      const { clave, slot } = reemplazadas[i];
+      mensaje(`Subiendo foto corregida ${i + 1}/${reemplazadas.length}: ${slot.titulo}...`);
+      const blob = await comprimirImagen(slot.archivoLocal);
+      const nuevaUrl = await uploadCloudinary(blob);
+      fotosActualizadas[clave] = nuevaUrl;
+      slot.archivoLocal = null;
+    }
+
+    const kmTexto = $("txtKm").textContent.replace(/[^0-9]/g, "");
+    const kmVal = kmTexto ? Number(kmTexto) : (datosBase.km ?? 0);
+
+    const fechaTexto = $("txtFecha").textContent.trim();
+    let fechaVal = datosBase.fecha || "";
+    const mFecha = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(fechaTexto);
+    if (mFecha) {
+      fechaVal = `${mFecha[3]}-${mFecha[2]}-${mFecha[1]}`;
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(fechaTexto)) {
+      fechaVal = fechaTexto;
+    }
+
+    const tipoVal = $("seleccionTipo").value || datosBase.tipoMantenimiento || "";
+    const numTexto = $("seleccionNumero").value.trim() || $("txtNumPreventivo").textContent.trim();
+    const numVal = /^\d+$/.test(numTexto) ? Number(numTexto) : (datosBase.numeroMantenimiento ?? null);
+
+    const cantFotosVal = TIPOS_FOTOS_CONFIG.has(tipoVal)
+      ? (Number($("selectFotosMD").value) || 3)
+      : (datosBase.cantidadFotosMD ?? 3);
+
+    const trabajosVal = $("txtListaTrabajos").innerText
+      .split("\n")
+      .map(t => t.trim())
+      .filter(Boolean);
+
+    const sistemasVal = {
+      motor: $("chkMotor").textContent.trim() === "✓",
+      transmision: $("chkTransmision").textContent.trim() === "✓",
+      diferencial: $("chkDiferencial").textContent.trim() === "✓"
+    };
+
+    const payload = {
+      km: kmVal,
+      fecha: fechaVal,
+      tipoMantenimiento: tipoVal,
+      numeroMantenimiento: numVal,
+      cantidadFotosMD: cantFotosVal,
+      trabajosMantenimiento: trabajosVal,
+      sistemasMantenimiento: sistemasVal,
+      fotos: fotosActualizadas,
+      actualizadoEn: Date.now()
+    };
+
+    mensaje("Guardando correcciones en Firestore...");
+    await db.collection("evidencias_mantenimiento").doc(docIdActual).set(payload, { merge: true });
+
+    registroActual.datos = { ...datosBase, ...payload };
+
+    const selectHist = $("historialEvidencias");
+    const opt = selectHist.options[selectHist.selectedIndex];
+    if (opt) {
+      const f = formatearFecha(fechaVal);
+      const t = tipoVal || "S/T";
+      const n = numVal ? `#${numVal}` : "";
+      const k = kmVal ? ` · ${Number(kmVal).toLocaleString("es-MX")} km` : "";
+      opt.textContent = `${f} — ${t} ${n}${k}`;
+    }
+
+    mensaje(`✅ Cambios guardados en Firestore (${docIdActual}). Fotos reemplazadas: ${reemplazadas.length}.`);
+  } catch (err) {
+    console.error("Error al guardar cambios:", err);
+    mensaje("❌ No se pudieron guardar los cambios: " + err.message, true);
+  } finally {
+    cargando = false;
+    btnGuardar.disabled = false;
+    actualizarBotonImprimir();
+  }
+}
+
+$("btnGuardarCambios").addEventListener("click", guardarCambiosEnFirestore);
+
+// ================= RESPALDO (HOY / SEMANA / MES -> CSV, JSON, PDF EN LOTE) =================
+const LOGO_EGO_URL = "https://res.cloudinary.com/dygb7qjgt/image/upload/v1793691580/Picture1_fmvia9.png";
+const LOGO_GOLDEN_URL = "https://res.cloudinary.com/dygb7qjgt/image/upload/v1793691558/Picture2_ksljto.png";
+const INE_ARR_F = "https://res.cloudinary.com/dygb7qjgt/image/upload/v1793985314/AMERICO_INE_nivz2t.jpg";
+const INE_ARR_T = "https://res.cloudinary.com/dygb7qjgt/image/upload/v1793985321/AMERICO_INE_PARTE_DE_ATRAS_b5glrn.jpg";
+
+function isoFecha(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function aplicarRangoRapido(tipo) {
+  const ahora = new Date();
+  let inicio = new Date(ahora);
+  let fin = new Date(ahora);
+
+  if (tipo === "semana") {
+    const dia = ahora.getDay(); // 0=Dom
+    const diffLunes = (dia === 0 ? -6 : 1 - dia);
+    inicio.setDate(ahora.getDate() + diffLunes);
+  } else if (tipo === "mes") {
+    inicio = new Date(ahora.getFullYear(), ahora.getMonth(), 1);
+    fin = new Date(ahora.getFullYear(), ahora.getMonth() + 1, 0);
+  }
+
+  $("respFechaInicio").value = isoFecha(inicio);
+  $("respFechaFin").value = isoFecha(fin);
+
+  document.querySelectorAll(".rango-btns button").forEach(b => {
+    b.classList.toggle("activo", b.dataset.rango === tipo);
+  });
+}
+
+aplicarRangoRapido("mes");
+
+document.querySelectorAll(".rango-btns button").forEach(btn => {
+  btn.addEventListener("click", () => aplicarRangoRapido(btn.dataset.rango));
+});
+
+$("btnAbrirRespaldo").addEventListener("click", () => {
+  $("estadoRespaldo").textContent = "";
+  $("modalRespaldo").classList.add("abierto");
+});
+
+$("btnCerrarRespaldo").addEventListener("click", () => {
+  $("modalRespaldo").classList.remove("abierto");
+});
+
+$("modalRespaldo").addEventListener("click", e => {
+  if (e.target === $("modalRespaldo")) $("modalRespaldo").classList.remove("abierto");
+});
+
+function setEstadoRespaldo(texto, error = false) {
+  $("estadoRespaldo").textContent = texto;
+  $("estadoRespaldo").style.color = error ? "#fca5a5" : "#cbd5e1";
+}
+
+function escaparHtml(str) {
+  return String(str ?? "").replace(/[&<>"']/g, s => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[s]));
+}
+
+function descargarArchivo(contenido, nombre, mime) {
+  const blob = new Blob([contenido], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = nombre;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function consultarRangoFirestore() {
+  if (!db) throw new Error("Firebase no está conectado.");
+  const inicio = $("respFechaInicio").value;
+  const fin = $("respFechaFin").value;
+  if (!inicio || !fin) throw new Error("Selecciona las fechas Desde y Hasta.");
+  if (inicio > fin) throw new Error("La fecha inicial no puede ser mayor a la final.");
+
+  setEstadoRespaldo(`Consultando evidencias del ${inicio} al ${fin}...`);
+  const snap = await db.collection("evidencias_mantenimiento")
+    .where("fecha", ">=", inicio)
+    .where("fecha", "<=", fin)
+    .get();
+
+  const lista = [];
+  snap.forEach(doc => lista.push({ id: doc.id, datos: doc.data() }));
+
+  lista.sort((a, b) => {
+    const fa = String(a.datos.fecha || "");
+    const fb = String(b.datos.fecha || "");
+    if (fa !== fb) return fa.localeCompare(fb);
+    return Number(a.datos.unidad || 0) - Number(b.datos.unidad || 0);
+  });
+
+  if (!lista.length) {
+    throw new Error(`No hay evidencias entre ${inicio} y ${fin}.`);
+  }
+  return { lista, inicio, fin };
+}
+
+$("btnExportJSON").addEventListener("click", async () => {
+  try {
+    const { lista, inicio, fin } = await consultarRangoFirestore();
+    const jsonStr = JSON.stringify(lista.map(x => ({ id: x.id, ...x.datos })), null, 2);
+    descargarArchivo(jsonStr, `evidencias_mantenimiento_${inicio}_a_${fin}.json`, "application/json");
+    setEstadoRespaldo(`✅ JSON descargado con ${lista.length} evidencia(s).`);
+  } catch (err) {
+    setEstadoRespaldo("❌ " + err.message, true);
+  }
+});
+
+$("btnExportCSV").addEventListener("click", async () => {
+  try {
+    const { lista, inicio, fin } = await consultarRangoFirestore();
+    const headers = [
+      "ID","Fecha","Unidad","KM","Tipo","NumPreventivo","Motor","Transmision","Diferencial",
+      "CantFotos","Trabajos","Foto_Nuevas","Foto_Odo","Foto_Frontal",
+      "Antes1","Antes2","Antes3","Despues1","Despues2","Despues3"
+    ];
+    const esc = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const rows = lista.map(({ id, datos }) => {
+      const f = datos.fotos || {};
+      const s = datos.sistemasMantenimiento || {};
+      return [
+        id, datos.fecha || "", datos.unidad || "", datos.km ?? "",
+        datos.tipoMantenimiento || "", datos.numeroMantenimiento ?? "",
+        s.motor ? "SI" : "NO", s.transmision ? "SI" : "NO", s.diferencial ? "SI" : "NO",
+        datos.cantidadFotosMD ?? 3,
+        Array.isArray(datos.trabajosMantenimiento) ? datos.trabajosMantenimiento.join(" | ") : "",
+        f.nuevas || "", f.odo || "", f.frontal || "",
+        f.antes1 || "", f.antes2 || "", f.antes3 || "",
+        f.despues1 || "", f.despues2 || "", f.despues3 || ""
+      ].map(esc).join(",");
+    });
+    const csv = "\uFEFF" + headers.join(",") + "\n" + rows.join("\n");
+    descargarArchivo(csv, `evidencias_mantenimiento_${inicio}_a_${fin}.csv`, "text/csv;charset=utf-8;");
+    setEstadoRespaldo(`✅ CSV (Excel) descargado con ${lista.length} evidencia(s).`);
+  } catch (err) {
+    setEstadoRespaldo("❌ " + err.message, true);
+  }
+});
+
+function optimizarUrlLote(url) {
+  if (!url || typeof url !== "string") return "";
+  const limpia = url.trim();
+  if (!/^https?:\/\//i.test(limpia)) return "";
+  if (limpia.includes("/upload/")) {
+    return limpia.replace("/upload/", "/upload/q_auto,f_auto,w_800/");
+  }
+  return limpia;
+}
+
+function obtenerIneDatos(nombreEmpresa) {
+  const empLimpia = (nombreEmpresa || "").trim().toUpperCase();
+  if (empLimpia.includes("MONTERREY")) return CATALOGO_INES_TRANSPORTISTAS["CAMIONES MONTERREY"];
+  if (empLimpia.includes("LAZCANO")) return CATALOGO_INES_TRANSPORTISTAS["LAZCANO"];
+  if (empLimpia.includes("LARGA") || empLimpia.includes("218") || empLimpia.includes("PERMISIONARIOS")) return CATALOGO_INES_TRANSPORTISTAS["RUTA 218"];
+  if (empLimpia.includes("AGILSA") || empLimpia.includes("233") || empLimpia.includes("234")) return CATALOGO_INES_TRANSPORTISTAS["RUTA AGILSA"];
+  return CATALOGO_INES_TRANSPORTISTAS["DEFAULT"];
+}
+
+function slotLoteHtml(url, titulo) {
+  const src = optimizarUrlLote(url);
+  if (src) return `<div class="slot"><img src="${escaparHtml(src)}" alt="${escaparHtml(titulo)}"></div>`;
+  return `<div class="slot"><span class="hint">Sin foto</span></div>`;
+}
+
+function renderHojaLote(datos, incluirInes) {
+  const unidad = String(datos.unidad || "---");
+  const camion = window.catalogoUnidades?.[unidad] || {};
+  const marca = camion.m || "GOLDEN DRAGON";
+  const modelo = camion.y || "---";
+  const placas = camion.pl || "---";
+  const vin = camion.vin || "---";
+  const transportista = camion.emp || "---";
+  const kmNum = Number(datos.km);
+  const kmStr = (datos.km !== undefined && datos.km !== null && datos.km !== "")
+    ? (Number.isFinite(kmNum) ? kmNum.toLocaleString("es-MX") + " KM" : String(datos.km))
+    : "---";
+  const fechaStr = formatearFecha(datos.fecha);
+  const tipo = datos.tipoMantenimiento || "";
+  const num = datos.numeroMantenimiento ?? "--";
+  const mDef = MANTENIMIENTOS[tipo];
+  const trabajos = Array.isArray(datos.trabajosMantenimiento) && datos.trabajosMantenimiento.length
+    ? datos.trabajosMantenimiento
+    : (mDef?.trabajos || []);
+  const sistemas = datos.sistemasMantenimiento || mDef?.sistemas || {};
+  const fotos = datos.fotos || {};
+
+  let cantFotos = 3;
+  if (TIPOS_FOTOS_CONFIG.has(tipo)) {
+    if (datos.cantidadFotosMD !== undefined && datos.cantidadFotosMD !== null) {
+      cantFotos = Number(datos.cantidadFotosMD) || 3;
+    } else {
+      const tiene3 = Boolean(fotos.antes3 || fotos.despues3);
+      const tiene2 = Boolean(fotos.antes2 || fotos.despues2);
+      cantFotos = tiene3 ? 3 : (tiene2 ? 2 : 1);
+    }
+  }
+
+  let antesHtml = "";
+  let despuesHtml = "";
+  for (let i = 1; i <= cantFotos; i++) {
+    antesHtml += slotLoteHtml(fotos[`antes${i}`], `Antes ${i}`);
+    despuesHtml += slotLoteHtml(fotos[`despues${i}`], `Después ${i}`);
+  }
+  const claseCentrada = cantFotos === 1 ? "slots una-foto-centrada" : "slots";
+
+  const hoja1 = `
+<article class="mp">
+  <header>
+    <img class="logo-ego" src="${LOGO_EGO_URL}" alt="Logo EGO">
+    <h1>EVIDENCIA DE MANTENIMIENTO PREVENTIVO</h1>
+    <img class="logo-golden" src="${LOGO_GOLDEN_URL}" alt="Logo Golden Dragon">
+  </header>
+  <section class="owner"><b>ARRENDADORA:</b><span>EGO MOVIL S.A. DE C.V.</span></section>
+  <section class="data">
+    <div class="bar">DATOS GENERALES</div>
+    <div class="fields">
+      <div class="field"><b>UNIDAD:</b><span>${escaparHtml(unidad)}</span></div>
+      <div class="field"><b>MARCA:</b><span>${escaparHtml(marca)}</span></div>
+      <div class="field"><b>AÑO/MODELO:</b><span>${escaparHtml(modelo)}</span></div>
+      <div class="field"><b>ODÓMETRO:</b><span>${escaparHtml(kmStr)}</span></div>
+      <div class="field"><b>PLACAS:</b><span>${escaparHtml(placas)}</span></div>
+      <div class="field"><b>VIN:</b><span>${escaparHtml(vin)}</span></div>
+      <div class="field"><b>FECHA:</b><span>${escaparHtml(fechaStr)}</span></div>
+      <div class="field carrier"><b>TRANSPORTISTA:</b><span>${escaparHtml(transportista)}</span></div>
+    </div>
+  </section>
+  <section class="work">
+    <div class="bar">DESCRIPCIÓN DEL TRABAJO REALIZADO</div>
+    <div class="types">
+      <span># DE MANTENIMIENTO PREVENTIVO: <b>${escaparHtml(num)}</b></span>
+      <span>${escaparHtml(tipo || "--")}</span>
+      <span>MOTOR ( <b>${sistemas.motor ? "✓" : "&nbsp;"}</b> )</span>
+      <span>TRANSMISIÓN ( <b>${sistemas.transmision ? "✓" : "&nbsp;"}</b> )</span>
+      <span>DIFERENCIAL ( <b>${sistemas.diferencial ? "✓" : "&nbsp;"}</b> )</span>
+    </div>
+    <div class="jobs"><div>${trabajos.map(escaparHtml).join("<br>") || "Sin descripción"}</div></div>
+  </section>
+  <section class="photos" style="top:386pt">
+    <div>
+      <div class="bar">FOTOGRAFÍAS DE LAS PIEZAS NUEVAS</div>
+      <div class="slots">${slotLoteHtml(fotos.nuevas, "Piezas nuevas")}</div>
+    </div>
+    <div>
+      <div class="bar">FOTOGRAFÍAS DEL TABLERO Y ECONÓMICO DEL AUTOBÚS</div>
+      <div class="slots">
+        ${slotLoteHtml(fotos.odo, "Odómetro")}
+        ${slotLoteHtml(fotos.frontal, "Frontal / económico")}
+      </div>
+    </div>
+  </section>
+  <section class="evidence">
+    <div class="bar">FOTOGRAFÍAS DE LA EVIDENCIA DEL TRABAJO</div>
+    <div class="photos">
+      <div><div class="bar">ANTES</div><div class="${claseCentrada}">${antesHtml}</div></div>
+      <div><div class="bar">DESPUÉS</div><div class="${claseCentrada}">${despuesHtml}</div></div>
+    </div>
+  </section>
+  <section class="signatures">
+    <div>NOMBRE Y FIRMA DE ARRENDADORA</div>
+    <div>NOMBRE Y FIRMA DE TRANSPORTISTA</div>
+  </section>
+  <section class="institute">
+    NOMBRE Y FIRMA DE GESTIÓN DEL TRANSPORTE DEL INSTITUTO<br>
+    DE MOVILIDAD Y ACCESIBILIDAD DE NUEVO LEÓN
+  </section>
+  <footer>*ANEXAR FOTO DE LA INE DE AMBOS LADOS DE LAS PERSONAS QUE FIRMAN.</footer>
+</article>`;
+
+  if (!incluirInes) return hoja1;
+
+  const ineT = obtenerIneDatos(transportista);
+  const hoja2 = `
+<article class="mp pagina-anexo">
+  <div class="anexo-titulo">ANEXO: IDENTIFICACIONES OFICIALES (INE) DE LOS FIRMANTES</div>
+  <div class="seccion-ine">
+    <div class="ine-header-barra">
+      <span>1. INE DE ARRENDADORA: EGO MOVIL S.A. DE C.V.</span>
+      <span>DIRECTOR DE OPERACIONES</span>
+    </div>
+    <div class="ine-contenedor-fotos">
+      <div class="ine-box"><img src="${INE_ARR_F}" alt="INE Arrendadora Frontal"></div>
+      <div class="ine-box"><img src="${INE_ARR_T}" alt="INE Arrendadora Reverso"></div>
+    </div>
+  </div>
+  <div class="seccion-ine">
+    <div class="ine-header-barra" style="border-left-color:#16a34a;">
+      <span>2. INE DE TRANSPORTISTA: ${escaparHtml(transportista)}</span>
+      <span>${escaparHtml(ineT.representante)}</span>
+    </div>
+    <div class="ine-contenedor-fotos">
+      <div class="ine-box"><img src="${escaparHtml(ineT.frontal)}" alt="INE Transportista Frontal"></div>
+      <div class="ine-box"><img src="${escaparHtml(ineT.trasera)}" alt="INE Transportista Reverso"></div>
+    </div>
+  </div>
+  <footer style="position:static;text-align:center;font-size:6.5pt;color:#555;padding-top:5pt;">
+    DOCUMENTO VINCULADO AL EXPEDIENTE DE MANTENIMIENTO PREVENTIVO DE LA UNIDAD <b>${escaparHtml(unidad)}</b>.
+  </footer>
+</article>`;
+
+  return hoja1 + hoja2;
+}
+
+$("btnGenerarPdfLote").addEventListener("click", async () => {
+  try {
+    const { lista, inicio, fin } = await consultarRangoFirestore();
+    const incluirInes = $("respIncluirInes").checked;
+    const totalPaginas = incluirInes ? lista.length * 2 : lista.length;
+
+    setEstadoRespaldo(`Renderizando ${lista.length} evidencia(s) (${totalPaginas} páginas) y cargando fotos...`);
+    $("batchWrap").innerHTML = lista.map(x => renderHojaLote(x.datos, incluirInes)).join("\n");
+
+    const imgs = [...document.querySelectorAll("#batchWrap img")];
+    let ok = 0, err = 0;
+    await Promise.all(imgs.map(img => new Promise(resolve => {
+      if (img.complete) {
+        if (img.naturalWidth > 0) ok++; else err++;
+        return resolve();
+      }
+      img.addEventListener("load", () => { ok++; resolve(); }, { once: true });
+      img.addEventListener("error", () => { err++; resolve(); }, { once: true });
+    })));
+
+    $("modalRespaldo").classList.remove("abierto");
+    $("singleWrap").style.display = "none";
+    $("batchWrap").style.display = "block";
+    $("bannerLote").style.display = "flex";
+    $("textoBannerLote").textContent =
+      `📦 Respaldo en lote: ${lista.length} evidencia(s) (${totalPaginas} páginas) · ${inicio} a ${fin} · Fotos cargadas: ${ok}` +
+      (err ? ` · Con error: ${err}` : "");
+    mensaje(`Vista de respaldo en lote lista (${lista.length} evidencias). Presiona "Guardar todo en PDF".`);
+  } catch (err) {
+    setEstadoRespaldo("❌ " + err.message, true);
+  }
+});
+
+$("btnImprimirLote").addEventListener("click", () => window.print());
+
+$("btnVolverIndividual").addEventListener("click", () => {
+  $("batchWrap").style.display = "none";
+  $("batchWrap").innerHTML = "";
+  $("bannerLote").style.display = "none";
+  $("singleWrap").style.display = "block";
+  mensaje("Vista individual activa.");
+});
+
 </script>
 </body>
 </html>
