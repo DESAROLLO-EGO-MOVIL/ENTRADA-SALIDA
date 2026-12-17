@@ -1,7 +1,3 @@
-
-
-Exportar
-
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -155,6 +151,7 @@ progress{width:100%;margin-top:16px;accent-color:#22c55e; height: 10px; border-r
       <label>Tipo de mantenimiento
         <select id="tipoMantenimiento" required>
           <option value="">Selecciona...</option>
+          <option value="M0">M0</option>
           <option value="M1">M1</option>
           <option value="M1-MD">M1-MD</option>
           <option value="M1-MFT">M1-MFT</option>
@@ -291,6 +288,12 @@ function ficha(trabajos, transmision = false, diferencial = false, motor = true)
 
 // MANTENIMIENTOS M1 A M7 + M3-MFT + M3-M5 + MD
 const MANTENIMIENTOS = {
+  M0: ficha([
+    "CAMBIO DE 24 LITROS DE ACEITE MOTOR",
+    "CAMBIO DE 2 FILTROS DE ACEITE MOTOR",
+    ENGRASADO
+  ], false, false, true),
+
   M1: ficha([
     ...BASE,
     REVISION_BALATAS,
