@@ -151,7 +151,6 @@ progress{width:100%;margin-top:16px;accent-color:#22c55e; height: 10px; border-r
       <label>Tipo de mantenimiento
         <select id="tipoMantenimiento" required>
           <option value="">Selecciona...</option>
-          <option value="M0">M0</option>
           <option value="M1">M1</option>
           <option value="M1-MD">M1-MD</option>
           <option value="M1-MFT">M1-MFT</option>
@@ -161,13 +160,9 @@ progress{width:100%;margin-top:16px;accent-color:#22c55e; height: 10px; border-r
           <option value="M3-MFT">M3-MFT</option>
           <option value="M3-M5">M3-M5</option>
           <option value="MD">MD</option>
-          <option value="MFT">MFT</option>
-          <option value="MT">MT</option>
           <option value="M4">M4</option>
-          <option value="M4-MD">M4-MD</option>
           <option value="M4-MFT">M4-MFT</option>
           <option value="M5">M5</option>
-          <option value="M5-MD">M5-MD</option>
           <option value="M6">M6</option>
           <option value="M6-MD">M6-MD</option>
           <option value="M7">M7</option>
@@ -185,7 +180,7 @@ progress{width:100%;margin-top:16px;accent-color:#22c55e; height: 10px; border-r
     </div>
 
     <div id="panelConfigMD" class="panel-md-fotos" hidden>
-      <label for="cantidadFotosMD">Cantidad de fotos en Antes y Después (M0 / M1 / MD / MT / MFT):
+      <label for="cantidadFotosMD">Cantidad de fotos en Antes y Después (Opción MD):
         <select id="cantidadFotosMD">
           <option value="1">1 foto en Antes y 1 en Después (centrada al medio)</option>
           <option value="2">2 fotos en Antes y 2 en Después</option>
@@ -275,6 +270,30 @@ const FILTROS_GAS = [
 
 const DIFERENCIAL_13L = "CAMBIO DE 13 LITROS DE ACEITE DE DIFERENCIAL";
 
+// REGLA DE BALATAS PARA UNIDADES 6000 Y 7000 (DISCO ADELANTE Y ATRÁS)
+function esUnidadSerie6000o7000(unidad) {
+  const u = String(unidad || "").trim();
+  if (!/^\d+$/.test(u)) return false;
+  const num = Number(u);
+  return (num >= 6000 && num < 8000) || u.startsWith("6") || u.startsWith("7");
+}
+
+function ajustarTextoBalatasPorUnidad(trabajos, unidad) {
+  if (!Array.isArray(trabajos)) return trabajos;
+  if (!esUnidadSerie6000o7000(unidad)) return trabajos;
+  return trabajos.map(t => {
+    const str = String(t);
+    if (/revision.*balata/i.test(str)) {
+      return "REVISION DE BALATAS DELANTERAS DE DISCO Y TRASERAS DE DISCO";
+    }
+    if (/balata/i.test(str)) {
+      return "CAMBIO DE BALATAS DELANTERAS DE DISCO Y TRASERAS DE DISCO";
+    }
+    return str;
+  });
+}
+
+
 function ficha(trabajos, transmision = false, diferencial = false, motor = true) {
   return {
     trabajos,
@@ -288,12 +307,6 @@ function ficha(trabajos, transmision = false, diferencial = false, motor = true)
 
 // MANTENIMIENTOS M1 A M7 + M3-MFT + M3-M5 + MD
 const MANTENIMIENTOS = {
-  M0: ficha([
-    "CAMBIO DE 24 LITROS DE ACEITE MOTOR",
-    "CAMBIO DE 2 FILTROS DE ACEITE MOTOR",
-    ENGRASADO
-  ], false, false, true),
-
   M1: ficha([
     ...BASE,
     REVISION_BALATAS,
@@ -374,31 +387,12 @@ const MANTENIMIENTOS = {
     ENGRASADO
   ], false, true, false),
 
-  MFT: ficha([
-    FILTROS_TRANSMISION,
-    ENGRASADO
-  ], true, false, false),
-
-  MT: ficha([
-    "CAMBIO DE 19 LITROS DE ACEITE DE TRANSMISION",
-    FILTROS_TRANSMISION,
-    ENGRASADO
-  ], true, false, false),
-
   M4: ficha([
     ...BASE,
     REVISION_BALATAS,
     "REVISION EN SISTEMA DE ENFRIAMIENTO",
     "CAMBIO DE 35 LITROS DE ANTICONGELANTE"
   ]),
-
-  "M4-MD": ficha([
-    ...BASE,
-    REVISION_BALATAS,
-    "REVISION EN SISTEMA DE ENFRIAMIENTO",
-    "CAMBIO DE 35 LITROS DE ANTICONGELANTE",
-    DIFERENCIAL_13L
-  ], false, true, true),
 
   "M4-MFT": ficha([
     ...BASE,
@@ -421,21 +415,6 @@ const MANTENIMIENTOS = {
     "REVISION DE PERIFERICOS",
     ...FILTROS_GAS
   ], true),
-
-  "M5-MD": ficha([
-    ...BASE,
-    CAMBIO_BALATAS,
-    CLIMA,
-    "CAMBIO DE BALEROS DELANTEROS Y TRASEROS",
-    "CAMBIO DE 19 LITROS DE ACEITE DE TRANSMISION",
-    FILTROS_TRANSMISION,
-    "CAMBIO DE SECADOR COMPLETO",
-    "REVISION FUNCIONAMIENTO EN SISTEMA ELECTRICO",
-    "CAMBIO DE CABLES Y BUJIAS",
-    "REVISION DE PERIFERICOS",
-    ...FILTROS_GAS,
-    DIFERENCIAL_13L
-  ], true, true, true),
 
   M6: ficha([
     ...BASE,
@@ -495,13 +474,11 @@ function mensaje(texto, error = false) {
   $("estado").style.color = error ? "#fca5a5" : "#cbd5e1";
 }
 
-const TIPOS_FOTOS_CONFIG = new Set(["M0", "M1", "MD", "MT", "MFT"]);
-
 function actualizarVisibilidadSlotsMD() {
-  const admiteConfigFotos = TIPOS_FOTOS_CONFIG.has($("tipoMantenimiento").value);
-  $("panelConfigMD").hidden = !admiteConfigFotos;
+  const esMD = $("tipoMantenimiento").value === "MD";
+  $("panelConfigMD").hidden = !esMD;
 
-  const cantidad = admiteConfigFotos ? Number($("cantidadFotosMD").value) : 3;
+  const cantidad = esMD ? Number($("cantidadFotosMD").value) : 3;
 
   ["antes", "despues"].forEach(grupo => {
     const contenedor = $(grupo);
@@ -533,8 +510,9 @@ function actualizarVisibilidadSlotsMD() {
 $("cantidadFotosMD").addEventListener("change", actualizarVisibilidadSlotsMD);
 
 // VISTA PREVIA DEL MANTENIMIENTO
-$("tipoMantenimiento").addEventListener("change", () => {
+function actualizarResumenManto() {
   const tipo = $("tipoMantenimiento").value;
+  const unidad = $("unidadNum").value.trim();
   const mantenimiento = MANTENIMIENTOS[tipo];
   actualizarVisibilidadSlotsMD();
 
@@ -545,14 +523,18 @@ $("tipoMantenimiento").addEventListener("change", () => {
   }
 
   const sistemas = mantenimiento.sistemas;
+  const trabajosAjustados = ajustarTextoBalatasPorUnidad(mantenimiento.trabajos, unidad);
 
   $("resumenManto").textContent =
     `${tipo}\n` +
     `MOTOR (${sistemas.motor ? "✓" : " "}) · ` +
     `TRANSMISIÓN (${sistemas.transmision ? "✓" : " "}) · ` +
     `DIFERENCIAL (${sistemas.diferencial ? "✓" : " "})\n\n` +
-    mantenimiento.trabajos.join("\n");
-});
+    trabajosAjustados.join("\n");
+}
+
+$("tipoMantenimiento").addEventListener("change", actualizarResumenManto);
+$("unidadNum").addEventListener("input", actualizarResumenManto);
 
 // INICIAR FIREBASE
 try {
@@ -860,7 +842,7 @@ $("formulario").addEventListener("submit", async evento => {
     return;
   }
 
-  const cantidadFotosMD = TIPOS_FOTOS_CONFIG.has(tipoMantenimiento) ? Number($("cantidadFotosMD").value) : 3;
+  const cantidadFotosMD = tipoMantenimiento === "MD" ? Number($("cantidadFotosMD").value) : 3;
 
   const seleccionadas = posiciones.flatMap(([, clave, titulo]) => {
     const input = $("foto-" + clave);
@@ -930,7 +912,7 @@ $("formulario").addEventListener("submit", async evento => {
         tipoMantenimiento,
         numeroMantenimiento,
         cantidadFotosMD,
-        trabajosMantenimiento: [...mantenimiento.trabajos],
+        trabajosMantenimiento: ajustarTextoBalatasPorUnidad([...mantenimiento.trabajos], unidad),
         sistemasMantenimiento: { ...mantenimiento.sistemas },
         timestamp: Date.now(),
         fotos
