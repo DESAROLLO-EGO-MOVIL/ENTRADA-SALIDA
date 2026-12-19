@@ -1258,11 +1258,10 @@ function actualizarIneTransportista(nombreEmpresa) {
   $("imgIneTransportistaTrasera").src = datosIne.trasera;
 }
 
-const TIPOS_FOTOS_CONFIG = new Set(["M0", "M1", "MD", "MT", "MFT"]);
-
-// AJUSTAR CUADROS DE ANTES Y DESPUÉS SEGÚN CANTIDAD DE FOTOS EN M1, MD, MT Y MFT
+// AJUSTAR CUADROS DE ANTES Y DESPUÉS SEGÚN CANTIDAD DE FOTOS (TODOS LOS MANTENIMIENTOS)
 function ajustarLayoutFotosMD(cantidadForzada = null) {
-  const admiteConfigFotos = TIPOS_FOTOS_CONFIG.has($("seleccionTipo").value);
+  const tipoActual = $("seleccionTipo").value;
+  const admiteConfigFotos = Boolean(tipoActual && MANTENIMIENTOS[tipoActual]);
   $("ctrlFotosMD").style.display = admiteConfigFotos ? "flex" : "none";
 
   let cantidad = 3;
@@ -1623,7 +1622,7 @@ async function mostrarRegistroSeleccionado(registro) {
 
   const fotosGuardadas = datos.fotos || {};
   let cantMD = datos.cantidadFotosMD ?? null;
-  if (TIPOS_FOTOS_CONFIG.has(datos.tipoMantenimiento) && cantMD === null) {
+  if (datos.tipoMantenimiento && cantMD === null) {
     const tiene3 = Boolean(fotosGuardadas.antes3 || fotosGuardadas.despues3);
     const tiene2 = Boolean(fotosGuardadas.antes2 || fotosGuardadas.despues2);
     cantMD = tiene3 ? 3 : (tiene2 ? 2 : 1);
@@ -2020,9 +2019,7 @@ async function guardarCambiosEnFirestore() {
     const numTexto = $("seleccionNumero").value.trim() || $("txtNumPreventivo").textContent.trim();
     const numVal = /^\d+$/.test(numTexto) ? Number(numTexto) : (datosBase.numeroMantenimiento ?? null);
 
-    const cantFotosVal = TIPOS_FOTOS_CONFIG.has(tipoVal)
-      ? (Number($("selectFotosMD").value) || 3)
-      : (datosBase.cantidadFotosMD ?? 3);
+    const cantFotosVal = Number($("selectFotosMD").value) || 3;
 
     const trabajosVal = $("txtListaTrabajos").innerText
       .split("\n")
@@ -2269,7 +2266,7 @@ function renderHojaLote(datos, incluirInes) {
   const fotos = datos.fotos || {};
 
   let cantFotos = 3;
-  if (TIPOS_FOTOS_CONFIG.has(tipo)) {
+  if (tipo && MANTENIMIENTOS[tipo]) {
     if (datos.cantidadFotosMD !== undefined && datos.cantidadFotosMD !== null) {
       cantFotos = Number(datos.cantidadFotosMD) || 3;
     } else {
