@@ -180,7 +180,7 @@ progress{width:100%;margin-top:16px;accent-color:#22c55e; height: 10px; border-r
     </div>
 
     <div id="panelConfigMD" class="panel-md-fotos" hidden>
-      <label for="cantidadFotosMD">Cantidad de fotos en Antes y Después (Opción MD):
+      <label for="cantidadFotosMD">Cantidad de fotos en Antes y Después (Todos los mantenimientos):
         <select id="cantidadFotosMD">
           <option value="1">1 foto en Antes y 1 en Después (centrada al medio)</option>
           <option value="2">2 fotos en Antes y 2 en Después</option>
@@ -475,10 +475,11 @@ function mensaje(texto, error = false) {
 }
 
 function actualizarVisibilidadSlotsMD() {
-  const esMD = $("tipoMantenimiento").value === "MD";
-  $("panelConfigMD").hidden = !esMD;
+  const tipo = $("tipoMantenimiento").value;
+  const admiteConfigFotos = Boolean(tipo && MANTENIMIENTOS[tipo]);
+  $("panelConfigMD").hidden = !admiteConfigFotos;
 
-  const cantidad = esMD ? Number($("cantidadFotosMD").value) : 3;
+  const cantidad = admiteConfigFotos ? Number($("cantidadFotosMD").value) : 3;
 
   ["antes", "despues"].forEach(grupo => {
     const contenedor = $(grupo);
@@ -842,7 +843,7 @@ $("formulario").addEventListener("submit", async evento => {
     return;
   }
 
-  const cantidadFotosMD = tipoMantenimiento === "MD" ? Number($("cantidadFotosMD").value) : 3;
+  const cantidadFotosMD = Number($("cantidadFotosMD").value) || 3;
 
   const seleccionadas = posiciones.flatMap(([, clave, titulo]) => {
     const input = $("foto-" + clave);
