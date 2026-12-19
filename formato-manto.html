@@ -985,6 +985,30 @@ const FILTROS_GAS = [
 
 const DIFERENCIAL_13L = "CAMBIO DE 13 LITROS DE ACEITE DE DIFERENCIAL";
 
+// REGLA DE BALATAS PARA UNIDADES 6000 Y 7000 (DISCO ADELANTE Y ATRÁS)
+function esUnidadSerie6000o7000(unidad) {
+  const u = String(unidad || "").trim();
+  if (!/^\d+$/.test(u)) return false;
+  const num = Number(u);
+  return (num >= 6000 && num < 8000) || u.startsWith("6") || u.startsWith("7");
+}
+
+function ajustarTextoBalatasPorUnidad(trabajos, unidad) {
+  if (!Array.isArray(trabajos)) return trabajos;
+  if (!esUnidadSerie6000o7000(unidad)) return trabajos;
+  return trabajos.map(t => {
+    const str = String(t);
+    if (/revision.*balata/i.test(str)) {
+      return "REVISION DE BALATAS DELANTERAS DE DISCO Y TRASERAS DE DISCO";
+    }
+    if (/balata/i.test(str)) {
+      return "CAMBIO DE BALATAS DELANTERAS DE DISCO Y TRASERAS DE DISCO";
+    }
+    return str;
+  });
+}
+
+
 function ficha(trabajos, transmision = false, diferencial = false, motor = true) {
   return {
     trabajos,
@@ -1277,9 +1301,11 @@ function aplicarMantenimiento(tipo, numero, trabajosGuardados, sistemasGuardados
   $("txtTipoManto").textContent = tipo || "--";
   $("txtNumPreventivo").textContent = numero ?? "--";
 
-  const trabajos = Array.isArray(trabajosGuardados)
+  const unidadAct = ($("buscarUnidad").value || $("txtUnidad").textContent || "").trim();
+  const trabajosBase = Array.isArray(trabajosGuardados)
     ? trabajosGuardados
     : mantenimiento?.trabajos;
+  const trabajos = ajustarTextoBalatasPorUnidad(trabajosBase, unidadAct);
 
   const sistemas =
     sistemasGuardados || mantenimiento?.sistemas || {};
@@ -2155,7 +2181,7 @@ async function consultarRangoFirestore() {
 $("btnExportJSON").addEventListener("click", async () => {
   try {
     const { lista, inicio, fin } = await consultarRangoFirestore();
-    const jsonStr = JSON.stringify(lista.map(x => ({ id: x.id, ...x.datos })), null, 2);
+    const jsonStr = JSON.stringify(lista.map(x => ({ id: x.id, ...x.datos, trabajosMantenimiento: ajustarTextoBalatasPorUnidad(x.datos.trabajosMantenimiento, x.datos.unidad) })), null, 2);
     descargarArchivo(jsonStr, `evidencias_mantenimiento_${inicio}_a_${fin}.json`, "application/json");
     setEstadoRespaldo(`✅ JSON descargado con ${lista.length} evidencia(s).`);
   } catch (err) {
@@ -2180,7 +2206,7 @@ $("btnExportCSV").addEventListener("click", async () => {
         datos.tipoMantenimiento || "", datos.numeroMantenimiento ?? "",
         s.motor ? "SI" : "NO", s.transmision ? "SI" : "NO", s.diferencial ? "SI" : "NO",
         datos.cantidadFotosMD ?? 3,
-        Array.isArray(datos.trabajosMantenimiento) ? datos.trabajosMantenimiento.join(" | ") : "",
+        Array.isArray(datos.trabajosMantenimiento) ? ajustarTextoBalatasPorUnidad(datos.trabajosMantenimiento, datos.unidad).join(" | ") : "",
         f.nuevas || "", f.odo || "", f.frontal || "",
         f.antes1 || "", f.antes2 || "", f.antes3 || "",
         f.despues1 || "", f.despues2 || "", f.despues3 || ""
@@ -2235,9 +2261,10 @@ function renderHojaLote(datos, incluirInes) {
   const tipo = datos.tipoMantenimiento || "";
   const num = datos.numeroMantenimiento ?? "--";
   const mDef = MANTENIMIENTOS[tipo];
-  const trabajos = Array.isArray(datos.trabajosMantenimiento) && datos.trabajosMantenimiento.length
+  const trabajosBase = Array.isArray(datos.trabajosMantenimiento) && datos.trabajosMantenimiento.length
     ? datos.trabajosMantenimiento
     : (mDef?.trabajos || []);
+  const trabajos = ajustarTextoBalatasPorUnidad(trabajosBase, unidad);
   const sistemas = datos.sistemasMantenimiento || mDef?.sistemas || {};
   const fotos = datos.fotos || {};
 
