@@ -573,6 +573,7 @@
             </div>
             
             <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                <button type="button" class="btn-principal" style="padding: 8px 12px; margin: 0; font-size: 12px; background: #7c3aed;" onclick="reconstruirEstadiaDesdeEntradas()">🔄 Restaurar Faltantes</button>
                 <button type="button" class="btn-principal" style="padding: 8px 12px; margin: 0; font-size: 12px; background: #0d9488;" onclick="abrirModalCargaManualEstadia()">➕ Cargar Activo de Excel</button>
                 <button type="button" class="btn-principal" style="padding: 8px 12px; margin: 0; font-size: 12px; background: #0284c7;" onclick="exportarEstadiaExcelCSV()">📥 Bajar Excel (.CSV)</button>
                 <button type="button" class="btn-principal" style="padding: 8px 12px; margin: 0; font-size: 12px; background: #198754;" onclick="imprimirModalEspecifico('modalEstadiaPatio')">🖨 Imprimir</button>
@@ -749,8 +750,8 @@
 </div>
 
 <script>
-    // ===== FORZADO ANTI-CACHÉ (VERSIÓN 27.2 - BÚSQUEDA HISTORIAL POR UNIDAD) =====
-    const VERSION_APP = "27.4";
+    // ===== FORZADO ANTI-CACHÉ (VERSIÓN 27.5 - PROTECCIÓN ANTI-BORRADO + RESTAURAR FALTANTES) =====
+    const VERSION_APP = "27.5";
 
     (function verificarVersion() {
         const versionGuardada = localStorage.getItem("ego_version");
@@ -1121,7 +1122,7 @@
                 const fdSafe = (item.fotoDerecha || '').replace(/'/g, "\\'");
                 const fiSafe = (item.fotoIzquierda || '').replace(/'/g, "\\'");
                 const flSafe = (item.fotoLicencia || '').replace(/'/g, "\\'");
-            const foSafe = (item.fotoOdo || '').replace(/'/g, "\\'");
+                const foSafe = (item.fotoOdo || '').replace(/'/g, "\\'");
                 btnDoc = `<button type="button" style="background:#ff9800; color:white; border:none; border-radius:4px; padding:4px 6px; font-size:10px; font-weight:bold; cursor:pointer; width:100%;" onclick="abrirHojaServicioGenerada('${uSafe}', '${rSafe}', '${kmSafe}', '${folSafe}', '${fSafe}', '${mSafe}', '${cSafe}', '${estSafe}', '${ffSafe}', '${ftSafe}', '${fdSafe}', '${fiSafe}', '${flSafe}', '${foSafe}')">📋 Hoja</button>`;
             } else {
                 const flSafe = (item.fotoLicencia || item.fotoLicenciaSalida || '').replace(/'/g, "\\'");
@@ -1510,8 +1511,10 @@
         } catch (e) {}
     }
 
+    // ===== FUNCIÓN SEGURA: YA NO USA .delete(), REQUIERE ESCRIBIR "BORRAR" Y SOLO OCULTA EL ESTATUS =====
     async function eliminarUnidadDeEstadia(unidad) {
-        if (!confirm(`¿Deseas quitar la unidad ${unidad} de la lista de patio?`)) return;
+        const clave = prompt(`⚠️ Para quitar la unidad ${unidad} de la lista de patio, escribe exactamente la palabra BORRAR:`);
+        if (clave !== "BORRAR") return alert("Acción cancelada. La unidad sigue en patio.");
 
         try {
             let local = JSON.parse(localStorage.getItem("ego_estadia_local") || "[]");
@@ -1521,10 +1524,75 @@
 
         if (db) {
             try {
-                await db.collection("estadia_patio").doc(unidad).delete();
+                await db.collection("estadia_patio").doc(unidad).update({
+                    estatus: "RETIRADO_MANUAL",
+                    fechaRetiroManual: new Date().toLocaleDateString('en-CA')
+                });
             } catch (e) {}
         }
         await recargarDatosEstadia();
+    }
+
+    // ===== NUEVA FUNCIÓN: RECONSTRUIR UNIDADES FALTANTES EN estadia_patio DESDE entradas_flota =====
+    async function reconstruirEstadiaDesdeEntradas() {
+        if (!db) return alert("Sin conexión a Firebase.");
+        if (!confirm("Esto buscará unidades cuya última entrada no tenga salida posterior y las restaurará en estadia_patio si faltan. ¿Continuar?")) return;
+
+        try {
+            const [entSnap, salSnap, estSnap] = await Promise.all([
+                db.collection("entradas_flota").get(),
+                db.collection("salidas_flota").get(),
+                db.collection("estadia_patio").get()
+            ]);
+
+            const enPatio = new Set();
+            estSnap.forEach(d => {
+                if (d.data().estatus === "EN_TALLER") enPatio.add(String(d.id).trim());
+            });
+
+            const ultEntrada = {};
+            entSnap.forEach(doc => {
+                const d = doc.data();
+                const u = String(d.unidad || "").trim();
+                const f = String(d.fecha || d.fechaEntrada || "").trim();
+                if (!u || !f) return;
+                if (!ultEntrada[u] || f >= ultEntrada[u].fecha) {
+                    ultEntrada[u] = { fecha: f, data: d };
+                }
+            });
+
+            const ultSalida = {};
+            salSnap.forEach(doc => {
+                const d = doc.data();
+                const u = String(d.unidad || "").trim();
+                const f = String(d.fecha || "").trim();
+                if (!u || !f) return;
+                if (!ultSalida[u] || f >= ultSalida[u].fecha) {
+                    ultSalida[u] = { fecha: f, data: d };
+                }
+            });
+
+            let restauradas = 0;
+            for (const u of Object.keys(ultEntrada)) {
+                const fe = ultEntrada[u].fecha;
+                const fs = ultSalida[u] ? ultSalida[u].fecha : "";
+                if (fe > fs && !enPatio.has(u)) {
+                    const reg = {
+                        ...ultEntrada[u].data,
+                        unidad: u,
+                        fechaEntrada: fe,
+                        estatus: "EN_TALLER"
+                    };
+                    await db.collection("estadia_patio").doc(u).set(reg, { merge: true });
+                    restauradas++;
+                }
+            }
+
+            alert(`✅ Listo: se restauraron ${restauradas} unidades en estadia_patio.`);
+            await recargarDatosEstadia();
+        } catch (e) {
+            alert("Error al reconstruir: " + e.message);
+        }
     }
 
     function darSalidaDirectaDesdeEstadia(unidad, ruta) {
