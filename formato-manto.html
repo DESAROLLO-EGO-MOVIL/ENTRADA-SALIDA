@@ -611,6 +611,7 @@ button:disabled{opacity:.6;cursor:wait}
     <option value="M1-MFT">M1-MFT</option>
     <option value="M1-MT">M1-MT</option>
     <option value="M2">M2</option>
+    <option value="M2-MD">M2-MD</option>
     <option value="M3">M3</option>
     <option value="M3-MFT">M3-MFT</option>
     <option value="M3-M5">M3-M5</option>
@@ -1066,6 +1067,18 @@ const MANTENIMIENTOS = {
     FILTROS_TRANSMISION,
     ...FILTROS_GAS
   ], true),
+
+  "M2-MD": ficha([
+    ...BASE,
+    REVISION_BALATAS,
+    CLIMA,
+    "REVISION Y CAMBIO DE BALEROS DELANTEROS Y TRASEROS",
+    "CAMBIO DE 1 FILTRO SECADOR",
+    "REVISION NIVEL DE ACEITE DE TRANSMISION",
+    FILTROS_TRANSMISION,
+    ...FILTROS_GAS,
+    DIFERENCIAL_13L
+  ], true, true, true),
 
   M3: ficha([
     ...BASE,
